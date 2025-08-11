@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>手机福袋方案生成器</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+  body {
+    max-width: 480px;
+    margin: auto;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    padding: 15px 10px;
+    background: #fafafa;
+    color: #333;
+  }
+  h2, h3, h4 {
+    text-align: center;
+  }
+  label {
+    display: block;
+    margin-top: 12px;
+    font-weight: 600;
+  }
+  input[type=number], input[type=text], select, button {
+    width: 100%;
+    padding: 12px 8px;
+    margin-top: 6px;
+    font-size: 18px;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+    box-sizing: border-box;
+  }
+  button {
+    background-color: #3a86ff;
+    color: white;
+    font-weight: bold;
+    border: none;
+    margin-top: 20px;
+  }
+  button:active {
+    background-color: #265dcc;
+  }
+  #resultSummary {
+    margin-top: 20px;
+    background: white;
+    padding: 12px 15px;
+    border-radius: 8px;
+    box-shadow: 0 0 8px rgb(0 0 0 / 0.1);
+  }
+  #resultTable {
+    margin-top: 15px;
+    overflow-x: auto;
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    min-width: 350px;
+  }
+  table, th, td {
+    border: 1px solid #ddd;
+  }
+  th, td {
+    padding: 8px;
+    text-align: center;
+  }
+  canvas {
+    margin-top: 20px;
+    max-width: 100%;
+  }
+</style>
+</head>
+<body>
+
+<h2>手机福袋方案生成器</h2>
+
+<label>总抽数 (N):
+  <input type="number" id="inputN" value="100" min="1" />
+</label>
+
+<label>单抽价格(含手续费) (元):
+  <input type="number" id="inputP" value="200" min="1" step="0.01" />
+</label>
+
+<label>利润率上限 (0~1):
+  <input type="number" id="inputRmax" value="0.4" min="0" max="1" step="0.01" />
+</label>
+
+<h3>手动填写（最高奖品+终赏）</h3>
+
+<label>终赏数量 (0或1，最后一抽):
+  <input type="number" id="inputCountEnd" value="1" min="0" max="1" />
+</label>
+
+<label>终赏单价 (元):
+  <input type="number" id="inputEndPrizeValue" value="1000" min="0" step="0.01" />
+</label>
+
+<label>最高奖品数量:
+  <input type="number" id="inputCountHigh" value="2" min="0" />
+</label>
+
+<label>最高奖品单价（逗号分隔多个）:
+  <input type="text" id="inputHighPrizeValues" value="3000,2000" />
+</label>
+
+<button onclick="generatePlan()">生成自动方案</button>
+
+<div id="resultSummary"></div>
+<div id="resultTable"></div>
+<canvas id="riskChart" height="250"></canvas>
+
+<script>
+const fee1_rate = 0.03; // 1-50抽手续费
+const fee2_rate = 0.05; // 51+抽手续费
+
+function comb(n, k) {
+  if(k > n) return 0;
+  if(k === 0 || k === n) return 1;
+  k = Math.min(k, n-k);
+  let c = 1;
+  for(let i=0; i<k; i++){
+    c = c*(n-i)/(i+1);
+  }
+  return c;
+}
+
+function probHighestFirstK(N, count_highest, k) {
+  if(k > N-1) k = N-1;
+  if(k<=0) return 0;
+  return 1 - comb(N-1 - count_highest, k) / comb(N-1, k);
+}
+
+function simulateDraw(params) {
+  const {N, count_end, end_prize_value, highest_prizes, count_mid, mid_value, count_normal, normal_value} = params;
+  let prizes = [];
+  for(let i=0; i<count_normal; i++) prizes.push(normal_value);
+  for(let i=0; i<count_mid; i++) prizes.push(mid_value);
+  highest_prizes.forEach(v => prizes.push(v));
+  if(count_end === 1) prizes.push(end_prize_value);
+  let arr = prizes.slice(0, N-1);
+  for(let i=arr.length-1; i>0; i--){
+    const j = Math.floor(Math.random()*(i+1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  if(count_end === 1) arr.push(end_prize_value);
+  return arr;
+}
+
+function monteCarloSim(params, runs=10000) {
+  const {N, count_end, end_prize_value, highest_prizes, count_mid, mid_value, count_normal, normal_value} = params;
+  let highest_first5_count = 0;
+  let highest_first10_count = 0;
+  let endPrizeWrongCount = 0;
+
+  for(let i=0; i<runs; i++){
+    const simPrizes = simulateDraw(params);
+    const first5Prizes = simPrizes.slice(0,5);
+    const first10Prizes = simPrizes.slice(0,10);
+    if(first5Prizes.some(v => highest_prizes.includes(v))) highest_first5_count++;
+    if(first10Prizes.some(v => highest_prizes.includes(v))) highest_first10_count++;
+    // 终赏必须最后一抽，否则计数
+    if(count_end === 1 && simPrizes.slice(0, N-1).includes(end_prize_value)) endPrizeWrongCount++;
+  }
+
+  return {
+    highest_first5_prob: highest_first5_count/runs,
+    highest_first10_prob: highest_first10_count/runs,
+    endPrizeWrongProb: endPrizeWrongCount/runs
+  };
+}
+
+function generatePlan(){
+  const N = parseInt(document.getElementById('inputN').value);
+  const P = parseFloat(document.getElementById('inputP').value);
+  const R_max = parseFloat(document.getElementById('inputRmax').value);
+  const count_end = parseInt(document.getElementById('inputCountEnd').value);
+  const end_prize_value = parseFloat(document.getElementById('inputEndPrizeValue').value);
+  const count_high = parseInt(document.getElementById('inputCountHigh').value);
+  let highest_prizes = document.getElementById('inputHighPrizeValues').value.split(',').map(x=>parseFloat(x.trim())).filter(x=>!isNaN(x));
+
+  if(highest_prizes.length !== count_high){
+    alert("最高奖品数量和价值列表个数不匹配！");
+    return;
+  }
+  if(count_end > 1){
+    alert("终赏数量只能为0或1");
+    return;
+  }
+  if(count_end + count_high > N){
+    alert("终赏+最高奖品数量超过总抽数");
+    return;
+  }
+  // 计算总抽收入扣手续费后的净收入
+  let revenue_net = 0;
+  for(let i=1; i<=N; i++){
+    let fee = (i<=50) ? fee1_rate : fee2_rate;
+    revenue_net += P/(1+fee);
+  }
+
+  // 目标最大成本
+  let cost_target = revenue_net*(1 - R_max);
+
+  // 终赏和最高奖品总成本
+  let high_sum = highest_prizes.reduce((a,b)=>a+b,0);
+  let fixed_cost = count_end*end_prize_value + high_sum;
+
+  // 剩余奖品数量
+  let remain = N - count_end - count_high;
+
+  // 自动生成中档奖品和普通奖品数量
+  let count_mid = Math.max(1, Math.round(remain*0.2));
+  if(count_mid > remain) count_mid = remain;
+  let count_normal = remain - count_mid;
+
+  // 单抽价格的20%是奖品最低单价限制
+  let min_normal_value = P * 0.2;
+
+  // 假设中档奖品价值为普通奖品1.8倍
+  let mid_ratio = 1.8;
+
+  // 解方程计算普通奖品单价
+  let normal_value = (cost_target - fixed_cost) / (count_mid*mid_ratio + count_normal);
+  if(normal_value < min_normal_value) normal_value = min_normal_value;
+  let mid_value = normal_value * mid_ratio;
+
+  // 重新计算总成本和利润率
+  let total_cost = fixed_cost + count_mid*mid_value + count_normal*normal_value;
+  let profit_rate = (revenue_net - total_cost) / revenue_net;
+
+  // 理论概率
+  let p_highest_first5 = probHighestFirstK(N, count_high, 5);
+  let p_highest_first10 = probHighestFirstK(N, count_high, 10);
+
+  // 蒙特卡洛模拟风险概率
+  const monteCarloRes = monteCarloSim({
+    N, count_end, end_prize_value, highest_prizes, count_mid, mid_value, count_normal, normal_value
+  }, 10000);
+
+  // 显示结果
+  let resultSummary = `
+    <h3>自动生成方案结果</h3>
+    <p>总抽数: ${N}</p>
+    <p>单抽价格(含手续费): ${P.toFixed(2)} 元</p>
+    <p>利润率上限: ${(R_max*100).toFixed(2)}%</p>
+    <p>扣手续费后净收入: ${revenue_net.toFixed(2)} 元</p>
+    <p>预计总奖品成本: ${total_cost.toFixed(2)} 元</p>
+    <p>预计利润率: ${(profit_rate*100).toFixed(2)}%</p>
+    <hr>
+    <h4>奖品配置</h4>
+    <ul>
+      <li>终赏数量: ${count_end}, 单价: ${end_prize_value.toFixed(2)} 元</li>
+      <li>最高奖品数量: ${count_high}, 单价: ${highest_prizes.map(v=>v.toFixed(2)).join(', ')}</li>
+      <li>中档奖品数量: ${count_mid}, 单价: ${mid_value.toFixed(2)} 元</li>
+      <li>普通奖品数量: ${count_normal}, 单价: ${normal_value.toFixed(2)} 元</li>
+    </ul>
+    <hr>
+    <h4>风险概率（理论计算）</h4>
+    <ul>
+      <li>终赏只能最后一抽，前面抽中概率: 0%</li>
+      <li>终赏最后一抽抽中概率: 100%</li>
+      <li>前5抽抽中至少一个最高奖品概率: ${(p_highest_first5*100).toFixed(2)}%</li>
+      <li>前10抽抽中至少一个最高奖品概率: ${(p_highest_first10*100).toFixed(2)}%</li>
+    </ul>
+    <h4>风险概率（蒙特卡洛模拟 10000次）</h4>
+    <ul>
+      <li>前5抽抽中至少一个最高奖品概率: ${(monteCarloRes.highest_first5_prob*100).toFixed(2)}%</li>
+      <li>前10抽抽中至少一个最高奖品概率: ${(monteCarloRes.highest_first10_prob*100).toFixed(2)}%</li>
+      <li>终赏非最后一抽概率(理论应为0): ${(monteCarloRes.endPrizeWrongProb*100).toFixed(4)}%</li>
+    </ul>
+  `;
+  document.getElementById('resultSummary').innerHTML = resultSummary;
+
+  // 结果表格
+  let tableHTML = `<table><thead><tr><th>奖品类型</th><th>数量</th><th>单价(元)</th><th>总价值(元)</th></tr></thead><tbody>`;
+  if(count_end === 1){
+    tableHTML += `<tr><td>终赏（最后一抽）</td><td>1</td><td>${end_prize_value.toFixed(2)}</td><td>${end_prize_value.toFixed(2)}</td></tr>`;
+  }
+  highest_prizes.forEach(v=>{
+    tableHTML += `<tr><td>最高奖品</td><td>1</td><td>${v.toFixed(2)}</td><td>${v.toFixed(2)}</td></tr>`;
+  });
+  tableHTML += `<tr><td>中档奖品</td><td>${count_mid}</td><td>${mid_value.toFixed(2)}</td><td>${(count_mid*mid_value).toFixed(2)}</td></tr>`;
+  tableHTML += `<tr><td>普通奖品</td><td>${count_normal}</td><td>${normal_value.toFixed(2)}</td><td>${(count_normal*normal_value).toFixed(2)}</td></tr>`;
+  tableHTML += `</tbody></table>`;
+  document.getElementById('resultTable').innerHTML = tableHTML;
+
+  // 绘制概率曲线
+  const ctx = document.getElementById('riskChart').getContext('2d');
+  if(window.myChart) window.myChart.destroy();
+  const labels = Array.from({length:20},(_,i)=>i+1);
+  const data = labels.map(k=>probHighestFirstK(N, count_high, k));
+  window.myChart = new Chart(ctx, {
+    type:'line',
+    data:{
+      labels: labels,
+      datasets:[{
+        label:'前k抽抽到最高奖品概率',
+        data: data,
+        fill:false,
+        borderColor:'#3a86ff',
+        backgroundColor:'#3a86ff',
+        tension:0.2,
+        pointRadius: 4,
+        pointHoverRadius: 6
+      }]
+    },
+    options:{
+      responsive:true,
+      plugins: {
+        legend: {
+          labels: { font: {size: 14} }
+        },
+        tooltip: { enabled: true }
+      },
+      scales:{
+        y: { beginAtZero:true, max:1, ticks:{callback:v=>(v*100).toFixed(0)+'%'} },
+        x: { title:{display:true,text:'抽数 k'} }
+      }
+    }
+  });
+}
+</script>
+
+</body>
+</html>
